@@ -79,6 +79,23 @@ public class CachedServiceDiscoveryResolver {
     }
   }
 
+  /**
+   * Returns whether address is one of the addresses host resolves to. False when service discovery
+   * is off or the lookup fails.
+   */
+  boolean resolvesTo(String host, String address) {
+    if (client == null) {
+      return false;
+    }
+    try {
+      return client.getService(ServiceQuery.of(host, Collections.emptySet()))
+          .anyMatch(service -> address.equals(service.getAddress()));
+    } catch (ServiceDiscoveryException ex) {
+      LOG.warn("Could not resolve NameNode service {} with Service Discovery", host, ex);
+      return false;
+    }
+  }
+
   private ServiceDiscoveryClient initializeServiceDiscoveryClient() {
     if (conf.getBoolean("hops.service-discovery.enabled", false)) {
       ServiceDiscoveryClient dnsResolver = null;

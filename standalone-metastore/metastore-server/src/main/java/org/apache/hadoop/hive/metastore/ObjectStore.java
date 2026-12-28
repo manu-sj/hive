@@ -742,7 +742,7 @@ public class ObjectStore implements RawStore, Configurable {
     try {
       MCatalog mCat = getMCatalog(catName);
       if (org.apache.commons.lang3.StringUtils.isNotBlank(cat.getLocationUri())) {
-        mCat.setLocationUri(locationResolver.enforceWarehouseAuthority(cat.getLocationUri()));
+        mCat.setLocationUri(locationResolver.toStored(cat.getLocationUri()));
       }
       if (org.apache.commons.lang3.StringUtils.isNotBlank(cat.getDescription())) {
         mCat.setDescription(cat.getDescription());
@@ -829,13 +829,13 @@ public class ObjectStore implements RawStore, Configurable {
     if (cat.isSetDescription()) {
       mCat.setDescription(cat.getDescription());
     }
-    mCat.setLocationUri(locationResolver.enforceWarehouseAuthority(cat.getLocationUri()));
+    mCat.setLocationUri(locationResolver.toStored(cat.getLocationUri()));
     mCat.setCreateTime(cat.getCreateTime());
     return mCat;
   }
 
   private Catalog mCatToCat(MCatalog mCat) {
-    Catalog cat = new Catalog(mCat.getName(), locationResolver.resolveLocation(mCat.getLocationUri()));
+    Catalog cat = new Catalog(mCat.getName(), locationResolver.toClient(mCat.getLocationUri()));
     if (mCat.getDescription() != null) {
       cat.setDescription(mCat.getDescription());
     }
@@ -851,8 +851,8 @@ public class ObjectStore implements RawStore, Configurable {
     mdb.setCatalogName(normalizeIdentifier(db.getCatalogName()));
     assert mdb.getCatalogName() != null;
     mdb.setName(db.getName().toLowerCase());
-    mdb.setLocationUri(locationResolver.enforceWarehouseAuthority(db.getLocationUri()));
-    mdb.setManagedLocationUri(locationResolver.enforceWarehouseAuthority(db.getManagedLocationUri()));
+    mdb.setLocationUri(locationResolver.toStored(db.getLocationUri()));
+    mdb.setManagedLocationUri(locationResolver.toStored(db.getManagedLocationUri()));
     mdb.setDescription(db.getDescription());
     mdb.setParameters(db.getParameters());
     mdb.setOwnerName(db.getOwnerName());
@@ -961,9 +961,9 @@ public class ObjectStore implements RawStore, Configurable {
       db.setConnector_name(org.apache.commons.lang3.StringUtils.defaultIfBlank(mdb.getDataConnectorName(), null));
       db.setRemote_dbname(org.apache.commons.lang3.StringUtils.defaultIfBlank(mdb.getRemoteDatabaseName(), null));
     }
-    db.setLocationUri(locationResolver.resolveLocation(mdb.getLocationUri()));
+    db.setLocationUri(locationResolver.toClient(mdb.getLocationUri()));
     db.setManagedLocationUri(org.apache.commons.lang3.StringUtils.defaultIfBlank(
-        locationResolver.resolveLocation(mdb.getManagedLocationUri()), null));
+        locationResolver.toClient(mdb.getManagedLocationUri()), null));
     db.setCatalogName(catName);
     db.setCreateTime(mdb.getCreateTime());
     return db;
@@ -992,10 +992,10 @@ public class ObjectStore implements RawStore, Configurable {
         mdb.setDescription(db.getDescription());
       }
       if (org.apache.commons.lang3.StringUtils.isNotBlank(db.getLocationUri())) {
-        mdb.setLocationUri(locationResolver.enforceWarehouseAuthority(db.getLocationUri()));
+        mdb.setLocationUri(locationResolver.toStored(db.getLocationUri()));
       }
       if (org.apache.commons.lang3.StringUtils.isNotBlank(db.getManagedLocationUri())) {
-        mdb.setManagedLocationUri(locationResolver.enforceWarehouseAuthority(db.getManagedLocationUri()));
+        mdb.setManagedLocationUri(locationResolver.toStored(db.getManagedLocationUri()));
       }
       openTransaction();
       pm.makePersistent(mdb);
@@ -1125,9 +1125,9 @@ public class ObjectStore implements RawStore, Configurable {
     db.setOwnerType(principalType);
     if (mdb.getType().equalsIgnoreCase(DatabaseType.NATIVE.name())) {
       db.setType(DatabaseType.NATIVE);
-      db.setLocationUri(locationResolver.resolveLocation(mdb.getLocationUri()));
+      db.setLocationUri(locationResolver.toClient(mdb.getLocationUri()));
       db.setManagedLocationUri(org.apache.commons.lang3.StringUtils.defaultIfBlank(
-          locationResolver.resolveLocation(mdb.getManagedLocationUri()), null));
+          locationResolver.toClient(mdb.getManagedLocationUri()), null));
     } else {
       db.setType(DatabaseType.REMOTE);
       db.setConnector_name(org.apache.commons.lang3.StringUtils.defaultIfBlank(mdb.getDataConnectorName(), null));
@@ -2461,7 +2461,8 @@ public class ObjectStore implements RawStore, Configurable {
       throw new MetaException("Invalid SerDeInfo object");
     }
     SerDeInfo serde =
-        new SerDeInfo(ms.getName(), ms.getSerializationLib(), convertMap(ms.getParameters()));
+        new SerDeInfo(ms.getName(), ms.getSerializationLib(),
+            locationResolver.toClientSerdeParameters(convertMap(ms.getParameters())));
     if (ms.getDescription() != null) {
       serde.setDescription(ms.getDescription());
     }
@@ -2481,7 +2482,8 @@ public class ObjectStore implements RawStore, Configurable {
     if (ms == null) {
       throw new MetaException("Invalid SerDeInfo object");
     }
-    return new MSerDeInfo(ms.getName(), ms.getSerializationLib(), ms.getParameters(),
+    return new MSerDeInfo(ms.getName(), ms.getSerializationLib(),
+        locationResolver.toStoredSerdeParameters(ms.getParameters()),
         ms.getDescription(), ms.getSerializerClass(), ms.getDeserializerClass(),
         ms.getSerdeType() == null ? 0 : ms.getSerdeType().getValue());
   }
@@ -2515,7 +2517,7 @@ public class ObjectStore implements RawStore, Configurable {
 
     Map<String, String> sdParams = isAcidTable ? Collections.emptyMap() : convertMap(msd.getParameters());
     StorageDescriptor sd = new StorageDescriptor(convertToFieldSchemas(mFieldSchemas),
-        locationResolver.resolveLocation(msd.getLocation()), msd.getInputFormat(), msd.getOutputFormat(), msd
+        locationResolver.toClient(msd.getLocation()), msd.getInputFormat(), msd.getOutputFormat(), msd
         .isCompressed(), msd.getNumBuckets(),
         (!isAcidTable) ? convertToSerDeInfo(msd.getSerDeInfo(), true)
             : new SerDeInfo(msd.getSerDeInfo().getName(), msd.getSerDeInfo().getSerializationLib(), Collections.emptyMap()),
@@ -2617,7 +2619,7 @@ public class ObjectStore implements RawStore, Configurable {
       return null;
     }
     return new MStorageDescriptor(mcd,
-        locationResolver.enforceWarehouseAuthority(sd.getLocation()),
+        locationResolver.toStored(sd.getLocation()),
         sd.getInputFormat(), sd.getOutputFormat(), sd
         .isCompressed(), sd.getNumBuckets(), convertToMSerDeInfo(sd
         .getSerdeInfo()), sd.getBucketCols(),
@@ -3299,7 +3301,7 @@ public class ObjectStore implements RawStore, Configurable {
 
       List<Object[]> result = (List<Object[]>)query.execute(catName, dbName, tblName);
       for(Object[] row:result) {
-        String location = (String)row[1];
+        String location = locationResolver.addOwnAuthority((String)row[1]);
         if (baseLocationToNotShow != null && location != null
             && FileUtils.isSubdirectory(baseLocationToNotShow, location)) {
           location = null;

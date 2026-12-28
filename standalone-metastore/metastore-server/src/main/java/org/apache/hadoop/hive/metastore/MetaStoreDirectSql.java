@@ -209,7 +209,7 @@ class MetaStoreDirectSql {
     }
     this.batchSize = batchSize;
     this.isTxnStatsEnabled = MetastoreConf.getBoolVar(conf, ConfVars.HIVE_TXN_STATS_ENABLED);
-    this.directSqlUpdatePart = new DirectSqlUpdatePart(pm, conf, dbType, batchSize);
+    this.directSqlUpdatePart = new DirectSqlUpdatePart(pm, conf, dbType, batchSize, locationResolver);
     ImmutableMap.Builder<String, String> fieldNameToTableNameBuilder =
         new ImmutableMap.Builder<>();
 
@@ -428,7 +428,7 @@ class MetaStoreDirectSql {
       }
       Database db = new Database();
       db.setName(MetastoreDirectSqlUtils.extractSqlString(dbline[1]));
-      db.setLocationUri(locationResolver.resolveLocation(
+      db.setLocationUri(locationResolver.toClient(
           MetastoreDirectSqlUtils.extractSqlString(dbline[2])));
       db.setDescription(MetastoreDirectSqlUtils.extractSqlString(dbline[3]));
       db.setOwnerName(MetastoreDirectSqlUtils.extractSqlString(dbline[4]));
@@ -439,7 +439,7 @@ class MetaStoreDirectSql {
       if (dbline[7] != null) {
         db.setCreateTime(MetastoreDirectSqlUtils.extractSqlInt(dbline[7]));
       }
-      db.setManagedLocationUri(locationResolver.resolveLocation(
+      db.setManagedLocationUri(locationResolver.toClient(
           MetastoreDirectSqlUtils.extractSqlString(dbline[8])));
       String dbType = MetastoreDirectSqlUtils.extractSqlString(dbline[9]);
       if (dbType != null && dbType.equalsIgnoreCase(DatabaseType.REMOTE.name())) {
@@ -1162,7 +1162,7 @@ class MetaStoreDirectSql {
         if (tmpBoolean != null) {
           sd.setStoredAsSubDirectories(tmpBoolean);
         }
-        sd.setLocation(locationResolver.resolveLocation((String) fields[9]));
+        sd.setLocation(locationResolver.toClient((String) fields[9]));
         if (fields[10] != null) {
           sd.setNumBuckets(MetastoreDirectSqlUtils.extractSqlInt(fields[10]));
         }
@@ -1256,7 +1256,8 @@ class MetaStoreDirectSql {
 
     // Finally, get all the stuff for serdes - just the params.
     if (!isAcidTable) {
-      MetastoreDirectSqlUtils.setSerdeParams(SERDE_PARAMS, convertMapNullsToEmptyStrings, pm, serdes, serdeIds);
+      MetastoreDirectSqlUtils.setSerdeParams(SERDE_PARAMS, convertMapNullsToEmptyStrings, pm, serdes, serdeIds,
+          locationResolver);
     }
 
     return orderedResult;

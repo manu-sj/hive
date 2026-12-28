@@ -82,6 +82,9 @@ public class SchemaToolCommandLine {
       .withDescription("Create table for Hive warehouse/compute logs")
       .create("createLogsTable");
 
+    Option migrateLocations = new Option("migrateLocations",
+        "Remove the authority from the stored locations on this installation's own HopsFS");
+
     OptionGroup optGroup = new OptionGroup();
     optGroup
       .addOption(help)
@@ -99,7 +102,8 @@ public class SchemaToolCommandLine {
       .addOption(moveDatabase)
       .addOption(moveTable)
       .addOption(createUserOpt)
-      .addOption(createLogsTable);
+      .addOption(createLogsTable)
+      .addOption(migrateLocations);
     optGroup.setRequired(true);
 
     Option userNameOpt = OptionBuilder.withArgName("user")

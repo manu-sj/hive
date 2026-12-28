@@ -428,7 +428,7 @@ public class PartitionProjectionEvaluator {
                   } else if (node.fieldName.equals("lastAccessTime") || node.fieldName.equals("createTime")) {
                     value = MetastoreDirectSqlUtils.extractSqlInt(value);
                   } else if (node.fieldName.equals("sd.location") && locationResolver != null) {
-                    value = locationResolver.resolveLocation((String) value);
+                    value = locationResolver.toClient((String) value);
                   }
                   MetaStoreServerUtils.setNestedProperty(partition, node.fieldName, value, true);
                 }
@@ -818,7 +818,7 @@ public class PartitionProjectionEvaluator {
           fieldNameToTableName.containsKey("SERDE_PARAMS") ? fieldNameToTableName
               .get("SERDE_PARAMS") : "\"SERDE_PARAMS\"";
       MetastoreDirectSqlUtils.setSerdeParams(tableName, convertMapNullsToEmptyStrings, pm, serdes,
-          Joiner.on(',').join(serdes.keySet()));
+          Joiner.on(',').join(serdes.keySet()), locationResolver);
     }
   }
 

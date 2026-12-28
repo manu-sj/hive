@@ -89,8 +89,11 @@ class DirectSqlUpdatePart {
   private final int maxBatchSize;
   private final SQLGenerator sqlGenerator;
 
+  private final HopsLocationResolver locationResolver;
+
   public DirectSqlUpdatePart(PersistenceManager pm, Configuration conf,
-                             DatabaseProduct dbType, int batchSize) {
+                             DatabaseProduct dbType, int batchSize, HopsLocationResolver locationResolver) {
+    this.locationResolver = locationResolver;
     this.pm = pm;
     this.conf = conf;
     this.dbType = dbType;
@@ -786,7 +789,8 @@ class DirectSqlUpdatePart {
       Long serdeId = sdIdToSerdeId.get(sdId);
       serdeIds.add(serdeId);
       serdeIdToSerde.put(serdeId, sd.getSerdeInfo());
-      serdeParamsOpt.put(serdeId, Optional.ofNullable(sd.getSerdeInfo().getParameters()));
+      serdeParamsOpt.put(serdeId, Optional.ofNullable(
+          locationResolver.toStoredSerdeParameters(sd.getSerdeInfo().getParameters())));
     }
 
     updateParamTableInBatch("\"SD_PARAMS\"", "\"SD_ID\"", validSdIds, sdParamsOpt);
@@ -847,7 +851,7 @@ class DirectSqlUpdatePart {
               statement.setString(2, sd.getInputFormat());
               statement.setObject(3, dbType.getBoolean(sd.isCompressed()));
               statement.setObject(4, dbType.getBoolean(sd.isStoredAsSubDirectories()));
-              statement.setString(5, sd.getLocation());
+              statement.setString(5, locationResolver.removeOwnAuthority(sd.getLocation()));
               statement.setInt(6, sd.getNumBuckets());
               statement.setString(7, sd.getOutputFormat());
               statement.setLong(8, sdId);

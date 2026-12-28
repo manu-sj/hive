@@ -17,74 +17,147 @@
  */
 package org.apache.hadoop.hive.metastore;
 
+import com.google.common.collect.ImmutableMap;
+import com.logicalclocks.servicediscoverclient.ServiceDiscoveryClient;
+import com.logicalclocks.servicediscoverclient.service.Service;
+import io.hops.net.ServiceDiscoveryClientFactory;
+import java.util.Map;
+import java.util.stream.Stream;
+
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.annotation.MetastoreUnitTest;
 import org.apache.hadoop.hive.metastore.conf.MetastoreConf;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
+import org.mockito.Mockito;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
-/**
- * The warehouse-authority rewrite is shared by the JDO and the direct SQL read paths, and is also
- * applied on the write paths so a resolved address never replaces the configured name in the
- * database. Service discovery itself is not exercised here: it is off unless
- * hops.service-discovery.enabled is set, and then the resolver is a pass-through.
- */
 @Category(MetastoreUnitTest.class)
 public class TestHopsLocationResolver {
+  private static final String WAREHOUSE = "hopsfs://rpc.namenode.service.site-a.consul:8020/apps/hive/warehouse";
+  private static final String OWN = "hopsfs://rpc.namenode.service.site-a.consul:8020";
 
-  private HopsLocationResolver resolver(boolean enforce, String warehouse) {
+  private Configuration conf(boolean enforce, String warehouse) {
     Configuration conf = MetastoreConf.newMetastoreConf();
     MetastoreConf.setVar(conf, MetastoreConf.ConfVars.WAREHOUSE, warehouse);
     MetastoreConf.setBoolVar(conf, MetastoreConf.ConfVars.ENFORCE_WAREHOUSE_AUTHORITY, enforce);
+    return conf;
+  }
+
+  private HopsLocationResolver resolver(boolean enforce) {
+    return new HopsLocationResolver(conf(enforce, WAREHOUSE));
+  }
+
+  private HopsLocationResolver resolverWithServiceDiscovery(boolean enforce, String... addresses) throws Exception {
+    ServiceDiscoveryClient client = Mockito.mock(ServiceDiscoveryClient.class);
+    when(client.getService(any())).thenAnswer(invocation -> Stream.of(addresses)
+        .map(address -> Service.of("rpc.namenode.service.site-a.consul", address, 8020)));
+    ServiceDiscoveryClientFactory.getInstance().setClient(client);
+    Configuration conf = conf(enforce, WAREHOUSE);
+    conf.setBoolean("hops.service-discovery.enabled", true);
     return new HopsLocationResolver(conf);
   }
 
-  @Test
-  public void testAuthorityIsNotRewrittenByDefault() {
-    // Off by default: a table on another filesystem must keep pointing at it.
-    HopsLocationResolver resolver = resolver(false, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertEquals("s3a://bucket/data", resolver.resolveLocation("s3a://bucket/data"));
-    assertEquals("hdfs://other:8020/data", resolver.enforceWarehouseAuthority("hdfs://other:8020/data"));
+  @After
+  public void tearDown() {
+    ServiceDiscoveryClientFactory.getInstance().setClient(null);
   }
 
   @Test
-  public void testForeignAuthorityIsRewrittenWhenEnforced() {
-    HopsLocationResolver resolver = resolver(true, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertEquals("hdfs://namenode.service.consul:8020/data",
-        resolver.enforceWarehouseAuthority("hdfs://10.0.0.5:8020/data"));
+  public void testOwnLocationsAreStoredWithoutAuthority() throws Exception {
+    HopsLocationResolver resolver = resolver(false);
+    assertEquals("hopsfs:///data", resolver.toStored(OWN + "/data"));
+    assertEquals("hdfs:///data", resolver.toStored("hdfs://rpc.namenode.service.site-a.consul:8020/data"));
+    assertEquals("hopsfs:///data", resolver.toStored("hopsfs://rpc.namenode.service.site-b.consul:8020/data"));
+    assertEquals("hopsfs:///data", resolver.toStored("hopsfs:///data"));
   }
 
   @Test
-  public void testMatchingAuthorityIsLeftAlone() {
-    HopsLocationResolver resolver = resolver(true, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertEquals("hdfs://namenode.service.consul:8020/data",
-        resolver.enforceWarehouseAuthority("hdfs://namenode.service.consul:8020/data"));
+  public void testStoredLocationFollowsTheWarehouse() throws Exception {
+    String stored = resolver(false).toStored(OWN + "/apps/t");
+    HopsLocationResolver other = new HopsLocationResolver(
+        conf(false, "hopsfs://rpc.namenode.service.site-b.consul:8020/apps/hive/warehouse"));
+    assertEquals("hopsfs://rpc.namenode.service.site-b.consul:8020/apps/t", other.toClient(stored));
+    assertEquals("hopsfs://rpc.namenode.service.site-b.consul:8020/apps/t", other.toClient("hopsfs:/apps/t"));
   }
 
   @Test
-  public void testLocationWithoutAuthorityIsLeftAlone() {
-    HopsLocationResolver resolver = resolver(true, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertEquals("/apps/hive/warehouse/t", resolver.enforceWarehouseAuthority("/apps/hive/warehouse/t"));
+  public void testForeignLocationsAreLeftAloneByDefault() throws Exception {
+    HopsLocationResolver resolver = resolver(false);
+    for (String location : new String[] {"hdfs://other:8020/data",
+        "hopsfs://rpc.namenode.service.site-a.consul:9000/data",
+        "hopsfs://rpc.namenode2.service.site-a.consul:8020/data",
+        "hopsfs://10.0.0.5:8020/data"}) {
+      assertEquals(location, resolver.toStored(location));
+      assertEquals(location, resolver.toClient(location));
+    }
   }
 
   @Test
-  public void testNullAndEmptyAndUnparseableLocationsArePassedThrough() {
-    HopsLocationResolver resolver = resolver(true, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertNull(resolver.resolveLocation(null));
-    assertNull(resolver.enforceWarehouseAuthority(null));
-    assertEquals("", resolver.resolveLocation(""));
-    // A location the URI parser rejects must not fail the metadata operation.
-    assertEquals("hdfs://name node:8020/t", resolver.enforceWarehouseAuthority("hdfs://name node:8020/t"));
+  public void testOtherStorageIsNeverChanged() throws Exception {
+    for (boolean enforce : new boolean[] {false, true}) {
+      HopsLocationResolver resolver = resolver(enforce);
+      for (String location : new String[] {"s3a://bucket/data", "abfss://c@a.dfs.core.windows.net/data",
+          "file:/tmp/data", "/apps/hive/warehouse/t", ""}) {
+        assertEquals(location, resolver.toStored(location));
+        assertEquals(location, resolver.toClient(location));
+      }
+      assertNull(resolver.toStored(null));
+      assertNull(resolver.toClient(null));
+    }
   }
 
   @Test
-  public void testResolveLocationEnforcesTheAuthority() {
-    // resolveLocation is what the read paths call; it has to include the authority rewrite.
-    HopsLocationResolver resolver = resolver(true, "hdfs://namenode.service.consul:8020/apps/hive/warehouse");
-    assertEquals("hdfs://namenode.service.consul:8020/data",
-        resolver.resolveLocation("hdfs://10.0.0.5:8020/data"));
+  public void testEnforcementClaimsEveryHopsFSAuthority() throws Exception {
+    HopsLocationResolver resolver = resolver(true);
+    assertEquals("hopsfs:///data", resolver.toStored("hopsfs://10.0.0.5:8020/data"));
+    assertEquals(OWN + "/data", resolver.toClient("hopsfs://10.0.0.5:8020/data"));
+    // Row conversion must not claim them: it cannot be undone.
+    assertEquals("hopsfs://10.0.0.5:8020/data", resolver.removeOwnAuthority("hopsfs://10.0.0.5:8020/data"));
+  }
+
+  @Test
+  public void testLocationsTheUriParserRejects() throws Exception {
+    HopsLocationResolver resolver = resolver(true);
+    assertEquals("hopsfs:///a b/ds=%2F$1", resolver.toStored(OWN + "/a b/ds=%2F$1"));
+    assertEquals(OWN + "/a b/ds=%2F$1", resolver.toClient("hopsfs:///a b/ds=%2F$1"));
+  }
+
+  @Test
+  public void testWarehouseWithoutAuthority() throws Exception {
+    HopsLocationResolver resolver = new HopsLocationResolver(conf(true, "/apps/hive/warehouse"));
+    assertEquals("hopsfs://nn:8020/data", resolver.toStored("hopsfs://nn:8020/data"));
+    assertEquals("hopsfs:///data", resolver.toClient("hopsfs:///data"));
+  }
+
+  @Test
+  public void testServiceDiscoveryAddressIsOwn() throws Exception {
+    HopsLocationResolver resolver = resolverWithServiceDiscovery(false, "10.0.0.1", "10.0.0.2");
+    assertEquals("hopsfs:///data", resolver.toStored("hopsfs://10.0.0.2:8020/data"));
+    assertEquals("hopsfs://10.0.0.3:8020/data", resolver.toStored("hopsfs://10.0.0.3:8020/data"));
+    assertEquals("hopsfs://10.0.0.1:8020/data", resolver.toClient("hopsfs:///data"));
+    assertEquals(OWN + "/data", resolver.qualify("hopsfs:///data"));
+  }
+
+  @Test
+  public void testSerdePath() throws Exception {
+    HopsLocationResolver resolver = resolver(true);
+    Map<String, String> parameters = ImmutableMap.of("path", OWN + "/t", "serialization.format", "1");
+    Map<String, String> stored = resolver.toStoredSerdeParameters(parameters);
+    assertEquals(ImmutableMap.of("path", "hopsfs:///t", "serialization.format", "1"), stored);
+    assertEquals(parameters, resolver.toClientSerdeParameters(stored));
+
+    Map<String, String> foreign = ImmutableMap.of("path", "hdfs://other:8020/t");
+    assertSame(foreign, resolver.toStoredSerdeParameters(foreign));
+    assertSame(foreign, resolver.toClientSerdeParameters(foreign));
+    Map<String, String> none = ImmutableMap.of("serialization.format", "1");
+    assertSame(none, resolver.toStoredSerdeParameters(none));
+    assertNull(resolver.toStoredSerdeParameters(null));
   }
 }

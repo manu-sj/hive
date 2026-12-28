@@ -497,7 +497,8 @@ class MetastoreDirectSqlUtils {
   }
 
   static void setSerdeParams(String SERDE_PARAMS, boolean convertMapNullsToEmptyStrings,
-      PersistenceManager pm, TreeMap<Long, SerDeInfo> serdes, String serdeIds) throws MetaException {
+      PersistenceManager pm, TreeMap<Long, SerDeInfo> serdes, String serdeIds,
+      HopsLocationResolver locationResolver) throws MetaException {
     String queryText;
     queryText = "select \"SERDE_ID\", \"PARAM_KEY\", \"PARAM_VALUE\" from " + SERDE_PARAMS + ""
         + " where \"SERDE_ID\" in (" + serdeIds + ") and \"PARAM_KEY\" is not null"
@@ -509,7 +510,10 @@ class MetastoreDirectSqlUtils {
       }});
     // Perform conversion of null map values
     for (SerDeInfo t : serdes.values()) {
-      t.setParameters(MetaStoreServerUtils.trimMapNulls(t.getParameters(), convertMapNullsToEmptyStrings));
+      Map<String, String> parameters =
+          MetaStoreServerUtils.trimMapNulls(t.getParameters(), convertMapNullsToEmptyStrings);
+      t.setParameters(locationResolver == null
+          ? parameters : locationResolver.toClientSerdeParameters(parameters));
     }
   }
 

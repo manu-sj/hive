@@ -475,6 +475,8 @@ public class MetastoreSchemaTool {
         task = new SchemaToolTaskDrop();
       } else if (cmdLine.hasOption("createLogsTable")) {
         task = new SchemaToolTaskCreateLogsTable();
+      } else if (cmdLine.hasOption("migrateLocations")) {
+        task = new SchemaToolTaskMigrateLocations();
       } else {
         throw new HiveMetaException("No task defined!");
       }
