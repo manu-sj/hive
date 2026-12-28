@@ -77,6 +77,8 @@ import org.slf4j.LoggerFactory;
 import javax.jdo.Query;
 import java.net.URI;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -564,6 +566,84 @@ public class TestObjectStore {
     assertTrue(partition.getSd().getLocation().startsWith(warehouseURI));
 
     objectStore.dropDatabase(db1.getCatalogName(), DB1);
+  }
+
+  /**
+   * A metastore database restored in another region serves that region's namenode.
+   */
+  @Test
+  public void testLocationsFollowTheWarehouse() throws Exception {
+    String siteA = "hopsfs://rpc.namenode.service.site-a.consul:8020";
+    String siteB = "hopsfs://rpc.namenode.service.site-b.consul:8020";
+    Deadline.registerIfNot(100_000);
+    Deadline.startTimer("locations");
+    for (boolean directSql : new boolean[] {true, false}) {
+      ObjectStore store = locationStore(siteA, directSql);
+      StorageDescriptor sd = locationSd(siteA + "/db/t");
+      store.createDatabase(new DatabaseBuilder().setName(DB1).setLocation(siteA + "/db").build(conf));
+      store.createTable(new Table(TABLE1, DB1, "owner", 1, 2, 3, sd,
+          Arrays.asList(new FieldSchema("pk", "int", null)), new HashMap<>(), null, null, "MANAGED_TABLE"));
+      Partition partition = new Partition(Arrays.asList("1"), DB1, TABLE1, 1, 1, locationSd(siteA + "/db/t/pk=1"),
+          new HashMap<>());
+      partition.setCatName(DEFAULT_CATALOG_NAME);
+      store.addPartition(partition);
+      assertStoredWithoutAuthority(store);
+
+      // The metastore client sends back the locations it was given.
+      partition = store.getPartitions(DEFAULT_CATALOG_NAME, DB1, TABLE1, -1).get(0);
+      store.alterPartitions(DEFAULT_CATALOG_NAME, DB1, TABLE1, Arrays.asList(partition.getValues()),
+          Arrays.asList(partition));
+      assertEquals(siteA + "/db/t/pk=1", partition.getSd().getLocation());
+      assertStoredWithoutAuthority(store);
+
+      for (String warehouse : new String[] {siteA, siteB}) {
+        store = locationStore(warehouse, directSql);
+        assertEquals(warehouse + "/db", store.getDatabase(DEFAULT_CATALOG_NAME, DB1).getLocationUri());
+        assertLocation(warehouse + "/db/t", store.getTable(DEFAULT_CATALOG_NAME, DB1, TABLE1).getSd());
+        assertLocation(warehouse + "/db/t/pk=1",
+            store.getPartitions(DEFAULT_CATALOG_NAME, DB1, TABLE1, -1).get(0).getSd());
+      }
+      store.dropPartition(DEFAULT_CATALOG_NAME, DB1, TABLE1, Arrays.asList("1"));
+      store.dropTable(DEFAULT_CATALOG_NAME, DB1, TABLE1);
+      store.dropDatabase(DEFAULT_CATALOG_NAME, DB1);
+    }
+    Deadline.stopTimer();
+  }
+
+  private ObjectStore locationStore(String warehouse, boolean directSql) {
+    Configuration storeConf = new Configuration(conf);
+    MetastoreConf.setVar(storeConf, MetastoreConf.ConfVars.WAREHOUSE, warehouse + "/apps/hive/warehouse");
+    MetastoreConf.setBoolVar(storeConf, MetastoreConf.ConfVars.TRY_DIRECT_SQL, directSql);
+    ObjectStore store = new ObjectStore();
+    store.setConf(storeConf);
+    return store;
+  }
+
+  private StorageDescriptor locationSd(String location) {
+    Map<String, String> serdeParameters = new HashMap<>();
+    serdeParameters.put("path", location);
+    return new StorageDescriptor(ImmutableList.of(new FieldSchema("c", "int", null)), location, null, null, false, 0,
+        new SerDeInfo("SerDeName", "serializationLib", serdeParameters), null, null, new HashMap<>());
+  }
+
+  private void assertLocation(String expected, StorageDescriptor sd) {
+    assertEquals(expected, sd.getLocation());
+    assertEquals(expected, sd.getSerdeInfo().getParameters().get("path"));
+  }
+
+  private void assertStoredWithoutAuthority(ObjectStore store) {
+    List<String> stored = rawColumn(store, "SELECT \"LOCATION\" FROM \"SDS\" WHERE \"LOCATION\" LIKE '%/db%'");
+    stored.addAll(rawColumn(store, "SELECT CAST(\"PARAM_VALUE\" AS VARCHAR(4000)) FROM \"SERDE_PARAMS\" "
+        + "WHERE \"PARAM_KEY\" = 'path'"));
+    assertEquals(5, stored.size());
+    for (String location : stored) {
+      Assert.assertTrue(location, location.startsWith("hopsfs:///db"));
+    }
+  }
+
+  private List<String> rawColumn(ObjectStore store, String sql) {
+    javax.jdo.Query<?> query = store.getPersistenceManager().newQuery("javax.jdo.query.SQL", sql);
+    return new ArrayList<>((List<String>) query.execute());
   }
 
   @Test

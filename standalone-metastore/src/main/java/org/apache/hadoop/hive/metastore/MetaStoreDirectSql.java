@@ -111,7 +111,7 @@ class MetaStoreDirectSql {
   private static final Logger LOG = LoggerFactory.getLogger(MetaStoreDirectSql.class);
   private final PersistenceManager pm;
   private final String schema;
-  private final CachedServiceDiscoveryResolver serviceDiscoveryClient;
+  private final HopsLocationResolver locationResolver;
 
   /**
    * We want to avoid db-specific code in this class and stick with ANSI SQL. However:
@@ -145,10 +145,11 @@ class MetaStoreDirectSql {
       SKEWED_COL_VALUE_LOC_MAP, COLUMNS_V2, PARTITION_KEYS, SERDE_PARAMS, PART_COL_STATS, KEY_CONSTRAINTS,
       TAB_COL_STATS, PARTITION_KEY_VALS;
 
-  public MetaStoreDirectSql(PersistenceManager pm, Configuration conf, String schema) {
+  public MetaStoreDirectSql(PersistenceManager pm, Configuration conf, String schema,
+      HopsLocationResolver locationResolver) {
     this.pm = pm;
     this.schema = schema;
-    this.serviceDiscoveryClient = new CachedServiceDiscoveryResolver(conf);
+    this.locationResolver = locationResolver;
     DatabaseProduct dbType = null;
     try {
       dbType = DatabaseProduct.determineDatabaseProduct(getProductName(pm));
@@ -203,7 +204,7 @@ class MetaStoreDirectSql {
 
 
   public MetaStoreDirectSql(PersistenceManager pm, Configuration conf) {
-    this(pm, conf, "");
+    this(pm, conf, "", new HopsLocationResolver(conf));
   }
 
   static String getProductName(PersistenceManager pm) {
@@ -373,11 +374,8 @@ class MetaStoreDirectSql {
       }
       Database db = new Database();
       db.setName(extractSqlString(dbline[1]));
-      if (resolveHostname) {
-        db.setLocationUri(serviceDiscoveryClient.resolveLocationURI(extractSqlString(dbline[2])));
-      } else {
-        db.setLocationUri(extractSqlString(dbline[2]));
-      }
+      String location = locationResolver.addOwnAuthority(extractSqlString(dbline[2]));
+      db.setLocationUri(resolveHostname ? locationResolver.resolveHost(location) : location);
       db.setDescription(extractSqlString(dbline[3]));
       db.setOwnerName(extractSqlString(dbline[4]));
       String type = extractSqlString(dbline[5]);
@@ -711,7 +709,7 @@ class MetaStoreDirectSql {
       if (tmpBoolean != null) sd.setCompressed(tmpBoolean);
       tmpBoolean = extractSqlBoolean(fields[8]);
       if (tmpBoolean != null) sd.setStoredAsSubDirectories(tmpBoolean);
-      sd.setLocation(serviceDiscoveryClient.resolveLocationURI((String)fields[9]));
+      sd.setLocation(locationResolver.resolveHost(locationResolver.addOwnAuthority((String)fields[9])));
       if (fields[10] != null) sd.setNumBuckets(extractSqlInt(fields[10]));
       sd.setOutputFormat((String)fields[11]);
       sdSb.append(sdId).append(",");
@@ -930,7 +928,8 @@ class MetaStoreDirectSql {
       }});
     // Perform conversion of null map values
     for (SerDeInfo t : serdes.values()) {
-      t.setParameters(MetaStoreUtils.trimMapNulls(t.getParameters(), convertMapNullsToEmptyStrings));
+      t.setParameters(locationResolver.toClientSerdeParameters(
+          MetaStoreUtils.trimMapNulls(t.getParameters(), convertMapNullsToEmptyStrings)));
     }
 
     return orderedResult;

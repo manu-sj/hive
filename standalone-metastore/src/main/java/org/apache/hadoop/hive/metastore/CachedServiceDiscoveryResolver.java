@@ -63,6 +63,22 @@ public class CachedServiceDiscoveryResolver {
     }
   }
 
+  /**
+   * Returns whether address is one of the addresses host resolves to, false without service discovery.
+   */
+  boolean resolvesTo(String host, String address) throws MetaException {
+    if (client == null) {
+      return false;
+    }
+    try {
+      return client.getService(ServiceQuery.of(host, Collections.emptySet()))
+          .anyMatch(service -> address.equals(service.getAddress()));
+    } catch (ServiceDiscoveryException ex) {
+      LOG.warn("Could not resolve NameNode service with Service Discovery", ex);
+      throw new MetaException("Could not resolve " + host + ": " + ex.getMessage());
+    }
+  }
+
   private ServiceDiscoveryClient initializeServiceDiscoveryClient() {
     if (conf.getBoolean(CommonConfigurationKeysPublic.SERVICE_DISCOVERY_ENABLED_KEY,
             CommonConfigurationKeysPublic.DEFAULT_SERVICE_DISCOVERY_ENABLED)) {

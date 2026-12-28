@@ -35,6 +35,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
 import org.apache.hadoop.hive.metastore.HiveMetaException;
+import org.apache.hadoop.hive.metastore.HopsLocationResolver;
 import org.apache.hadoop.hive.metastore.IMetaStoreSchemaInfo;
 import org.apache.hadoop.hive.metastore.MetaStoreSchemaInfoFactory;
 import org.apache.hadoop.hive.metastore.TableType;
@@ -45,6 +46,7 @@ import org.apache.hadoop.hive.metastore.model.helper.InodePK;
 import org.apache.hadoop.hive.metastore.tools.HiveSchemaHelper;
 import org.apache.hadoop.hive.metastore.tools.HiveSchemaHelper.MetaStoreConnectionInfo;
 import org.apache.hadoop.hive.metastore.tools.HiveSchemaHelper.NestedScriptParser;
+import org.apache.hadoop.hive.metastore.tools.HopsLocationMigrator;
 import org.apache.hadoop.hive.shims.ShimLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -590,6 +592,15 @@ public class HiveSchemaTool {
     } catch (IOException e) {
       throw new HiveMetaException("Schema initialization FAILED!" +
           " Metastore state would be inconsistent !!", e);
+    }
+  }
+
+  void migrateLocations() throws HiveMetaException {
+    try (Connection conn = getConnectionToMetastore(true);
+        HopsLocationResolver resolver = new HopsLocationResolver(hiveConf)) {
+      System.out.println("Converted " + new HopsLocationMigrator(conn, resolver).migrate() + " locations");
+    } catch (SQLException | MetaException e) {
+      throw new HiveMetaException("Location migration FAILED!", e);
     }
   }
 
@@ -1265,11 +1276,15 @@ public class HiveSchemaTool {
             " parameters as well.")
         .create("moveTable");
 
+    Option migrateLocations = new Option("migrateLocations",
+        "Remove the authority from the stored locations on this installation's own HopsFS");
+
     OptionGroup optGroup = new OptionGroup();
     optGroup.addOption(upgradeOpt).addOption(initOpt).
                 addOption(help).addOption(upgradeFromOpt).
                 addOption(initToOpt).addOption(infoOpt).addOption(validateOpt)
-                .addOption(createCatalog).addOption(moveDatabase).addOption(moveTable);
+                .addOption(createCatalog).addOption(moveDatabase).addOption(moveTable)
+                .addOption(migrateLocations);
     optGroup.setRequired(true);
 
     Option userNameOpt = OptionBuilder.withArgName("user")
@@ -1476,6 +1491,8 @@ public class HiveSchemaTool {
         schemaTool.moveTable(line.getOptionValue("fromCatalog"), line.getOptionValue("toCatalog"),
             line.getOptionValue("fromDatabase"), line.getOptionValue("toDatabase"),
             line.getOptionValue("moveTable"));
+      } else if (line.hasOption("migrateLocations")) {
+        schemaTool.migrateLocations();
       } else {
         System.err.println("no valid option supplied");
         printAndExit(cmdLineOptions);

@@ -301,8 +301,7 @@ public class ObjectStore implements RawStore, Configurable {
   private TXN_STATUS transactionStatus = TXN_STATUS.NO_STATE;
   private Pattern partitionValidationPattern;
   private Counter directSqlErrors;
-  private CachedServiceDiscoveryResolver serviceDiscoveryClient;
-  private String whAuthority = null;
+  private HopsLocationResolver locationResolver;
 
   /**
    * A Autocloseable wrapper around Query class to pass the Query object to the caller and let the caller release
@@ -373,11 +372,7 @@ public class ObjectStore implements RawStore, Configurable {
       currentTransaction = null;
       transactionStatus = TXN_STATUS.NO_STATE;
 
-      serviceDiscoveryClient = new CachedServiceDiscoveryResolver(conf);
-      if (MetastoreConf.getBoolVar(conf, ConfVars.ENFORCE_WAREHOUSE_AUTHORITY)) {
-        URI uri = URI.create(MetastoreConf.getVar(conf, ConfVars.WAREHOUSE));
-        whAuthority = uri.getAuthority();
-      }
+      locationResolver = new HopsLocationResolver(conf);
 
       initialize(propsFromConf);
 
@@ -505,7 +500,7 @@ public class ObjectStore implements RawStore, Configurable {
       if (MetastoreConf.getBoolVar(getConf(), ConfVars.TRY_DIRECT_SQL)) {
         String schema = prop.getProperty("javax.jdo.mapping.Schema");
         schema = org.apache.commons.lang.StringUtils.defaultIfBlank(schema, null);
-        directSql = new MetaStoreDirectSql(pm, conf, schema);
+        directSql = new MetaStoreDirectSql(pm, conf, schema, locationResolver);
       }
     }
     LOG.debug("RawStore: {}, with PersistenceManager: {}" +
@@ -709,8 +704,8 @@ public class ObjectStore implements RawStore, Configurable {
     if (pm != null) {
       pm.close();
     }
-    if (serviceDiscoveryClient != null) {
-      serviceDiscoveryClient.close();
+    if (locationResolver != null) {
+      locationResolver.close();
     }
   }
 
@@ -843,7 +838,7 @@ public class ObjectStore implements RawStore, Configurable {
       MCatalog mCat = getMCatalog(catName);
       if (org.apache.commons.lang.StringUtils.isNotBlank(cat.getLocationUri())) {
         MStorageDescriptor msd = new MStorageDescriptor();
-        msd.setLocation(cat.getLocationUri());
+        msd.setLocation(locationResolver.removeOwnAuthority(cat.getLocationUri()));
         mCat.setSd(msd);
       }
       if (org.apache.commons.lang.StringUtils.isNotBlank(cat.getDescription())) {
@@ -936,14 +931,14 @@ public class ObjectStore implements RawStore, Configurable {
       mCat.setDescription(cat.getDescription());
     }
     MStorageDescriptor msd = new MStorageDescriptor();
-    msd.setLocation(cat.getLocationUri());
+    msd.setLocation(locationResolver.removeOwnAuthority(cat.getLocationUri()));
     mCat.setSd(msd);
     return mCat;
   }
 
   private Catalog mCatToCat(MCatalog mCat) throws MetaException {
     Catalog cat = new Catalog(mCat.getName(), mCat.getSd() != null ?
-            serviceDiscoveryClient.resolveLocationURI(enforceWhAuthority(mCat.getSd().getLocation())) : null);
+            locationResolver.toClient(mCat.getSd().getLocation()) : null);
     if (mCat.getDescription() != null) {
       cat.setDescription(mCat.getDescription());
     }
@@ -959,7 +954,7 @@ public class ObjectStore implements RawStore, Configurable {
     assert mdb.getCatalogName() != null;
     mdb.setName(db.getName().toLowerCase());
     MStorageDescriptor msd = new MStorageDescriptor();
-    msd.setLocation(db.getLocationUri());
+    msd.setLocation(locationResolver.removeOwnAuthority(db.getLocationUri()));
     mdb.setSd(msd);
 
     mdb.setDescription(db.getDescription());
@@ -1060,9 +1055,9 @@ public class ObjectStore implements RawStore, Configurable {
     db.setName(mdb.getName());
     db.setDescription(mdb.getDescription());
     if (resolveHostname) {
-      db.setLocationUri(serviceDiscoveryClient.resolveLocationURI(enforceWhAuthority(mdb.getSd().getLocation())));
+      db.setLocationUri(locationResolver.toClient(mdb.getSd().getLocation()));
     } else {
-      db.setLocationUri(mdb.getSd().getLocation());
+      db.setLocationUri(locationResolver.addOwnAuthority(mdb.getSd().getLocation()));
     }
     db.setParameters(convertMap(mdb.getParameters()));
     db.setOwnerName(mdb.getOwnerName());
@@ -1099,7 +1094,7 @@ public class ObjectStore implements RawStore, Configurable {
       }
       if (org.apache.commons.lang.StringUtils.isNotBlank(db.getLocationUri())) {
         MStorageDescriptor msd = new MStorageDescriptor();
-        msd.setLocation(db.getLocationUri());
+        msd.setLocation(locationResolver.removeOwnAuthority(db.getLocationUri()));
         mdb.setSd(msd);
       }
       openTransaction();
@@ -2049,7 +2044,8 @@ public class ObjectStore implements RawStore, Configurable {
       throw new MetaException("Invalid SerDeInfo object");
     }
     SerDeInfo serde =
-        new SerDeInfo(ms.getName(), ms.getSerializationLib(), convertMap(ms.getParameters()));
+        new SerDeInfo(ms.getName(), ms.getSerializationLib(),
+            locationResolver.toClientSerdeParameters(convertMap(ms.getParameters())));
     if (ms.getDescription() != null) {
       serde.setDescription(ms.getDescription());
     }
@@ -2069,7 +2065,8 @@ public class ObjectStore implements RawStore, Configurable {
     if (ms == null) {
       throw new MetaException("Invalid SerDeInfo object");
     }
-    return new MSerDeInfo(ms.getName(), ms.getSerializationLib(), ms.getParameters(),
+    return new MSerDeInfo(ms.getName(), ms.getSerializationLib(),
+        locationResolver.toStoredSerdeParameters(ms.getParameters()),
         ms.getDescription(), ms.getSerializerClass(), ms.getDeserializerClass(),
         ms.getSerdeType() == null ? 0 : ms.getSerdeType().getValue());
   }
@@ -2097,8 +2094,8 @@ public class ObjectStore implements RawStore, Configurable {
     List<MFieldSchema> mFieldSchemas = msd.getCD() == null ? null : msd.getCD().getCols();
 
     StorageDescriptor sd = new StorageDescriptor(noFS ? null : convertToFieldSchemas(mFieldSchemas),
-        resolveHostname ? serviceDiscoveryClient.resolveLocationURI(enforceWhAuthority(msd.getLocation())) :
-                enforceWhAuthority(msd.getLocation()),
+        resolveHostname ? locationResolver.toClient(msd.getLocation()) :
+                locationResolver.qualify(msd.getLocation()),
         msd.getInputFormat(), msd.getOutputFormat(), msd.isCompressed(),
         msd.getNumBuckets(), convertToSerDeInfo(msd.getSerDeInfo()),
         convertList(msd.getBucketCols()), convertToOrders(msd.getSortCols()),
@@ -2209,7 +2206,7 @@ public class ObjectStore implements RawStore, Configurable {
       return null;
     }
     return new MStorageDescriptor(mcd,
-        enforceWhAuthority(sd.getLocation()),
+        locationResolver.toStored(sd.getLocation()),
         sd.getInputFormat(), sd.getOutputFormat(), sd.isCompressed(),
         sd.getNumBuckets(), convertToMSerDeInfo(sd.getSerdeInfo()), sd.getBucketCols(),
         convertToMOrders(sd.getSortCols()), sd.getParameters(),
@@ -2220,15 +2217,6 @@ public class ObjectStore implements RawStore, Configurable {
         covertToMapMStringList((null == sd.getSkewedInfo()) ? null : sd.getSkewedInfo()
             .getSkewedColValueLocationMaps()), sd.isStoredAsSubDirectories(),
         null, null, null);
-  }
-
-  private String enforceWhAuthority(String location) throws MetaException {
-    if (!MetastoreConf.getBoolVar(conf, ConfVars.ENFORCE_WAREHOUSE_AUTHORITY)) {
-      return location;
-    }
-
-    URI uri = URI.create(location);
-    return location.replaceFirst(uri.getAuthority(), whAuthority);
   }
 
   private MCreationMetadata convertToMCreationMetadata(
@@ -3514,7 +3502,7 @@ public class ObjectStore implements RawStore, Configurable {
           && (MetastoreConf.getBoolVar(getConf(), ConfVars.TRY_DIRECT_SQL_DDL) || !isInTxn);
       if (isConfigEnabled && directSql == null) {
         dbType = determineDatabaseProduct();
-        directSql = new MetaStoreDirectSql(pm, getConf(), "");
+        directSql = new MetaStoreDirectSql(pm, getConf(), "", locationResolver);
       }
 
       if (!allowJdo && isConfigEnabled && !directSql.isCompatibleDatastore()) {
