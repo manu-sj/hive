@@ -596,6 +596,9 @@ public class HiveSchemaTool {
   }
 
   void migrateLocations() throws HiveMetaException {
+    if (dryRun) {
+      throw new HiveMetaException("-migrateLocations has no dry run, nothing was changed");
+    }
     try (Connection conn = getConnectionToMetastore(true);
         HopsLocationResolver resolver = new HopsLocationResolver(hiveConf)) {
       System.out.println("Converted " + new HopsLocationMigrator(conn, resolver).migrate() + " locations");
