@@ -88,6 +88,29 @@ public class TestHopsLocationResolver {
   }
 
   @Test
+  public void testDefaultFileSystemIsOwn() throws Exception {
+    Configuration conf = conf(false, WAREHOUSE);
+    // An external HopsFS: the chart names the NameNode without the consul tag.
+    conf.set("fs.defaultFS", "hdfs://namenode.service.site-a.consul:8020/");
+    HopsLocationResolver resolver = new HopsLocationResolver(conf);
+    for (String authority : new String[] {"namenode.service.site-a.consul:8020", "namenode.service.site-b.consul:8020",
+        "rpc.namenode.service.site-b.consul:8020"}) {
+      assertEquals("hopsfs:///data", resolver.toStored("hopsfs://" + authority + "/data"));
+      assertEquals(ImmutableMap.of("path", "hdfs:///t"),
+          resolver.toStoredSerdeParameters(ImmutableMap.of("path", "hdfs://" + authority + "/t")));
+    }
+    for (String location : new String[] {"hdfs://namenode.service.site-b.consul:9000/data", "hdfs://other:8020/data"}) {
+      assertEquals(location, resolver.toStored(location));
+    }
+
+    conf.set("fs.defaultFS", "hdfs://namenode.hopsworks.svc.cluster.local:8020/");
+    resolver = new HopsLocationResolver(conf);
+    assertEquals("hdfs:///data", resolver.toStored("hdfs://namenode.hopsworks.svc.cluster.local:8020/data"));
+    assertEquals("hdfs://namenode.other.svc.cluster.local:8020/data",
+        resolver.toStored("hdfs://namenode.other.svc.cluster.local:8020/data"));
+  }
+
+  @Test
   public void testForeignLocationsAreLeftAloneByDefault() throws Exception {
     HopsLocationResolver resolver = resolver(false);
     for (String location : new String[] {"hdfs://other:8020/data",

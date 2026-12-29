@@ -26,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.hive.metastore.conf.MetastoreConf;
 import org.apache.hadoop.hive.metastore.conf.MetastoreConf.ConfVars;
 import org.slf4j.Logger;
@@ -40,7 +41,8 @@ import org.slf4j.LoggerFactory;
  * always receive the authority of {@link ConfVars#WAREHOUSE}, with its consul name resolved through
  * service discovery when that is enabled.
  *
- * <p>An authority is this installation's own when it is the warehouse authority, the same consul
+ * <p>An authority is this installation's own when it is that of the warehouse or of
+ * {@code fs.defaultFS} (which names the same NameNode without the consul tag), the same consul
  * service under another consul domain, or an address service discovery resolves the warehouse host
  * to. Only {@code hopsfs} and {@code hdfs} locations are ever changed.
  *
@@ -60,12 +62,13 @@ public class HopsLocationResolver implements Closeable {
 
   private final CachedServiceDiscoveryResolver serviceDiscoveryClient;
   private final String whAuthority;
+  private final String defaultFsAuthority;
   private final boolean enforceAuthority;
 
   public HopsLocationResolver(Configuration conf) {
     this.enforceAuthority = MetastoreConf.getBoolVar(conf, ConfVars.ENFORCE_WAREHOUSE_AUTHORITY);
-    Matcher warehouse = QUALIFIED.matcher(Strings.nullToEmpty(MetastoreConf.getVar(conf, ConfVars.WAREHOUSE)));
-    this.whAuthority = warehouse.matches() ? warehouse.group(2) : null;
+    this.whAuthority = authorityOf(MetastoreConf.getVar(conf, ConfVars.WAREHOUSE));
+    this.defaultFsAuthority = authorityOf(conf.get(CommonConfigurationKeysPublic.FS_DEFAULT_NAME_KEY));
     CachedServiceDiscoveryResolver client = null;
     try {
       client = new CachedServiceDiscoveryResolver(conf);
@@ -178,19 +181,35 @@ public class HopsLocationResolver implements Closeable {
   }
 
   private boolean isOwn(String authority) {
-    if (authority.equals(whAuthority)) {
+    if (isSameService(authority, whAuthority) || isSameService(authority, defaultFsAuthority)) {
       return true;
     }
     if (!portOf(authority).equals(portOf(whAuthority))) {
       return false;
     }
     String host = hostOf(authority);
-    int service = whAuthority.indexOf(CONSUL_SERVICE);
-    if (service > 0 && host.startsWith(whAuthority.substring(0, service + CONSUL_SERVICE.length()))) {
-      return true;
-    }
     return serviceDiscoveryClient != null && InetAddresses.isInetAddress(host)
         && serviceDiscoveryClient.resolvesTo(hostOf(whAuthority), host);
+  }
+
+  /**
+   * Whether authority is own, or the consul service of own under any consul domain.
+   */
+  private static boolean isSameService(String authority, String own) {
+    if (own == null) {
+      return false;
+    }
+    if (authority.equals(own)) {
+      return true;
+    }
+    int service = own.indexOf(CONSUL_SERVICE);
+    return service > 0 && portOf(authority).equals(portOf(own))
+        && hostOf(authority).startsWith(own.substring(0, service + CONSUL_SERVICE.length()));
+  }
+
+  private static String authorityOf(String location) {
+    Matcher matcher = QUALIFIED.matcher(Strings.nullToEmpty(location));
+    return matcher.matches() ? matcher.group(2) : null;
   }
 
   private static String hostOf(String authority) {
