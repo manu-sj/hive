@@ -34,6 +34,9 @@ class SchemaToolTaskMigrateLocations extends SchemaToolTask {
 
   @Override
   void execute() throws HiveMetaException {
+    if (schemaTool.isDryRun()) {
+      throw new HiveMetaException("-migrateLocations has no dry run, nothing was changed");
+    }
     try (Connection conn = schemaTool.getConnectionToMetastore(true);
         HopsLocationResolver resolver = new HopsLocationResolver(schemaTool.getConf())) {
       System.out.println("Converted " + new HopsLocationMigrator(conn, resolver).migrate() + " locations");
